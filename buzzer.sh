@@ -313,9 +313,13 @@ event_volume() {
 # config, each rewrites it with only its own change, and the second rename wins
 # outright. Sixteen concurrent writes of distinct keys used to land five.
 #
-# mkdir is the lock because it is the one portable atomic test-and-set in POSIX
-# sh: it either creates the directory or fails, with no window in between.
-# flock is not an option — macOS does not ship it.
+# The lock is a file created under noclobber, which bash opens with O_EXCL: the
+# kernel either creates it or refuses, with no window in between. It used to be
+# mkdir, which is just as atomic as a system call but not as a command: the
+# mkdir in uutils coreutils 0.8.0 reports success when another process created
+# the directory first, so two writers could both hold the lock. A redirection is
+# done by bash itself, so no external tool gets a say. flock is not an option —
+# macOS does not ship it.
 cfg_lock() {
   local waited=0
 
@@ -335,7 +339,8 @@ cfg_lock() {
   # Refusing loudly is a worse afternoon than silently dropping a setting is a
   # worse year, and the trap below means only a SIGKILL or a lost power rail
   # can wedge it in the first place.
-  while ! mkdir "$CONFIG_LOCK" 2>/dev/null; do
+  # The subshell keeps noclobber away from every other redirection.
+  while ! (set -C && : >"$CONFIG_LOCK") 2>/dev/null; do
     if [ "$waited" -ge $((CONFIG_LOCK_TIMEOUT * 10)) ]; then
       return 1
     fi
@@ -343,7 +348,7 @@ cfg_lock() {
     waited=$((waited + 1))
   done
   # Releasing on the way out matters more than the lock itself: a Ctrl-C
-  # between mkdir and rmdir would otherwise wedge every later write.
+  # between taking and removing it would otherwise wedge every later write.
   trap 'cfg_unlock' EXIT HUP INT TERM
   return 0
 }
