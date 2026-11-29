@@ -752,6 +752,37 @@ test_concurrent_config_writes_do_not_lose_updates() {
   [ -z "$missing" ] || fail_with "concurrent writes were lost:$missing"
 }
 
+test_the_config_lock_does_not_trust_mkdir() {
+  local real want missing=""
+  # uutils coreutils 0.8.0 checks whether the directory exists, calls mkdir(2),
+  # and then reports success if that failed but the directory is there. Two
+  # processes can both be told they created it. This shim does the same with
+  # the window held open, so the race happens every time, not now and then.
+  real=$(command -v mkdir)
+  "$real" -p "$STATE/bin"
+  cat >"$STATE/bin/mkdir" <<EOF
+#!/usr/bin/env bash
+[ "\$1" = "-p" ] && exec "$real" "\$@"
+[ -e "\$1" ] && exit 1
+sleep 0.3
+"$real" "\$1" 2>/dev/null || [ -d "\$1" ]
+EOF
+  chmod +x "$STATE/bin/mkdir"
+
+  PATH="$STATE/bin:$PATH" cli volume 0.11 'done' >/dev/null 2>&1 &
+  PATH="$STATE/bin:$PATH" cli volume 0.22 waiting >/dev/null 2>&1 &
+  PATH="$STATE/bin:$PATH" cli volume 0.33 error >/dev/null 2>&1 &
+  PATH="$STATE/bin:$PATH" cli threshold 77 >/dev/null 2>&1 &
+  PATH="$STATE/bin:$PATH" cli off >/dev/null 2>&1 &
+  wait
+
+  for want in done_volume=0.11 waiting_volume=0.22 error_volume=0.33 \
+    threshold_seconds=77 enabled=false; do
+    grep -qx "$want" "$STATE/config" || missing="$missing $want"
+  done
+  [ -z "$missing" ] || fail_with "a non-atomic mkdir lost writes:$missing"
+}
+
 test_concurrent_config_writes_leave_no_litter() {
   cli threshold 31 >/dev/null 2>&1 &
   cli threshold 32 >/dev/null 2>&1 &
@@ -1241,6 +1272,7 @@ run_test "out-of-range volume falls back" test_out_of_range_volume_falls_back
 run_test "the log is capped" test_log_is_capped
 
 run_test "concurrent config writes are not lost" test_concurrent_config_writes_do_not_lose_updates
+run_test "the config lock does not trust mkdir" test_the_config_lock_does_not_trust_mkdir
 run_test "concurrent config writes leave no litter" test_concurrent_config_writes_leave_no_litter
 run_test "log trimming uses a private scratch file" test_log_trim_does_not_use_a_shared_scratch_file
 run_test "concurrent log trims keep the log" test_concurrent_log_trims_do_not_truncate_the_log
