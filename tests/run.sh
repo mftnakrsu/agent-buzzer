@@ -145,6 +145,37 @@ cli() {
     "${BUZZER_CMD[@]}" "$@"
 }
 
+# for_real <args...> — like cli, but without dry-run. A stand-in for every
+# player goes first on PATH, so it never makes a sound. It notes how it was
+# called.
+for_real() {
+  local player
+  mkdir -p "$STATE/fakebin"
+  for player in afplay pw-play paplay ffplay mpv aplay powershell; do
+    cat >"$STATE/fakebin/$player" <<'EOF'
+#!/bin/sh
+# What a closing terminal sends. The background loop ignores both, and a
+# player started from it inherits that. Any other player ends here.
+kill -HUP $$
+kill -TERM $$
+printf '%s %s\n' "${0##*/}" "$*" >>"$BUZZER_HOME/player-ran"
+echo "noise from the player"
+EOF
+  done
+  chmod +x "$STATE/fakebin"/*
+  env PATH="$STATE/fakebin:$PATH" BUZZER_HOME="$STATE" BUZZER_FAKE_FRONTMOST="-" \
+    "${BUZZER_CMD[@]}" "$@"
+}
+
+# real_calls <args...> — for_real, but wait until the sound is over, then print
+# each player call after the number of times it was made. The background loop
+# inherits descriptor 9, which keeps the substitution open until then.
+real_calls() {
+  : "$(for_real "$@" 9>&1 >"$STATE/out" 2>&1 </dev/null)"
+  uniq -c "$STATE/player-ran" 2>/dev/null | sed 's/^ *//'
+  rm -f "$STATE/player-ran"
+}
+
 # mark_ago <session_id> <seconds> — pretend the turn started N seconds ago.
 mark_ago() {
   mkdir -p "$STATE/marks"
@@ -769,6 +800,38 @@ test_out_of_range_volume_falls_back() {
   set_cfg volume 11
   hook 'done' ""
   assert_contains "|0.7|" "$(cat "$STATE/played")" "played record"
+}
+
+# Dry-run returns before everything the next three check, so they run a player.
+
+test_real_player_gets_the_configured_sound() {
+  local os want bird="$ROOT/sounds/bird.wav"
+  set_cfg waiting_volume 0.2
+  for os in macos linux windows; do
+    case "$os" in
+      macos) want="afplay -v 0.2 $bird" ;;
+      linux) want="pw-play --volume=0.2 $bird" ;;
+      windows) want="powershell -NoProfile -Command (New-Object Media.SoundPlayer '$bird').PlaySync()" ;;
+    esac
+    # Twice, because waiting_repeat is 2.
+    assert_eq "2 $want" "$(BUZZER_FAKE_OS="$os" real_calls hook waiting)" "player calls on $os"
+  done
+}
+
+test_repeat_of_zero_still_plays_once() {
+  local calls
+  set_cfg done_repeat 0
+  cli test 'done' >/dev/null
+  assert_contains "|1|" "$(cat "$STATE/played")" "played record"
+  calls=$(real_calls test 'done')
+  assert_eq "1" "${calls%% *}" "number of player calls"
+}
+
+test_sound_is_cut_loose_from_the_caller() {
+  [ -n "$(real_calls test 'done')" ] || fail_with "no player got past SIGHUP and SIGTERM"
+  case "$(cat "$STATE/out")" in
+    *"noise from the player"*) fail_with "the player still holds the caller's output" ;;
+  esac
 }
 
 # ---------------------------------------------------------------------------
@@ -1421,6 +1484,9 @@ run_test "waiting plays twice" test_waiting_plays_twice
 run_test "subagent is quieter" test_subagent_is_quieter
 run_test "per-event volume overrides the default" test_per_event_volume_overrides_global
 run_test "out-of-range volume falls back" test_out_of_range_volume_falls_back
+run_test "the real player gets the configured sound" test_real_player_gets_the_configured_sound
+run_test "a repeat of 0 still plays once" test_repeat_of_zero_still_plays_once
+run_test "the sound is cut loose from the caller" test_sound_is_cut_loose_from_the_caller
 
 run_test "the log is capped" test_log_is_capped
 

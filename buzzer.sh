@@ -745,6 +745,10 @@ spawn_play() {
   ext=$(file_ext "$file")
   backend=$(audio_backend "$ext") || backend=""
 
+  # Above the dry-run return, so the record says what would really play, and
+  # not in cmd_hook, so that 'buzzer test' gets it too.
+  [ "$repeat" -ge 1 ] 2>/dev/null || repeat=1
+
   # BUZZER_DRY_RUN records what would have played instead of playing it. The
   # test suite reads this file; it is also handy when debugging over SSH.
   # It records the intent even on a machine with no audio backend, because the
@@ -906,7 +910,6 @@ cmd_hook() {
     sound=$(cfg_get "${event}_sound" "$(default_sound "$event")")
     volume=$(event_volume "$event")
     repeat=$(cfg_num "${event}_repeat" 1)
-    [ "$repeat" -ge 1 ] 2>/dev/null || repeat=1
     log "decision=play event=$event reason=\"$DECISION_REASON\""
     spawn_play "$event" "$sound" "$volume" "$repeat"
   else
