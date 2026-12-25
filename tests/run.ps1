@@ -204,6 +204,28 @@ Invoke-TestCase 'short turn stays silent' {
     Assert-Reason 'turn too short'
 }
 
+Invoke-TestCase 'the threshold boundary is exact' {
+    # Exactly at the threshold is not "shorter than", so it plays. The real clock
+    # has moved on by the time the hook reads it, so this one stands still. It is
+    # an alias, because PowerShell looks for those before it looks for functions.
+    $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    $frozen = Join-Path $script:state 'frozen.ps1'
+    Set-Content -LiteralPath $frozen -Value @"
+function Get-FrozenSecond { $now }
+Set-Alias -Name Get-EpochSecond -Value Get-FrozenSecond
+& '$buzzer' hook done
+"@
+    $mark = Join-Path (Join-Path $script:state 'marks') 'abc123'
+    Set-Content -LiteralPath $mark -Value ($now - 30)
+    '{"session_id":"abc123"}' | & $psExe -NoProfile -File $frozen
+    Assert-Played 'done'
+    Clear-Played
+    Set-Content -LiteralPath $mark -Value ($now - 29)
+    '{"session_id":"abc123"}' | & $psExe -NoProfile -File $frozen
+    Assert-Silent
+    Assert-Reason 'turn too short (29s < 30s)'
+}
+
 Invoke-TestCase 'unknown session plays' {
     Invoke-Hook 'done' ''
     Assert-Played 'done'
@@ -470,14 +492,28 @@ Invoke-TestCase 'terminal_app override wins' {
 }
 
 Invoke-TestCase 'rules short-circuit in the documented order' {
+    # Everything blocks at once. Lifting one block at a time has to bring up the
+    # next rule in the README, otherwise "which rule blocked it" lies to people.
     Add-Config 'enabled' 'false'
+    Add-Config 'done_enabled' 'false'
     Add-Config 'quiet_hours' 'true'
     $env:BUZZER_FAKE_NOW = '23:30'
     $env:TERM_PROGRAM = 'vscode'
     $env:BUZZER_FAKE_FRONTMOST = 'Code'
+    foreach ($rule in @(
+            @('disabled globally', 'enabled', 'true'), @("event 'done' is off", 'done_enabled', 'true'),
+            @('quiet hours', 'quiet_hours', 'false'), @('turn too short', 'threshold_seconds', '0'),
+            @('your terminal is frontmost', 'terminal_app', 'other'))) {
+        $reason, $key, $lift = $rule
+        Set-Mark 'abc123' 1
+        Invoke-Hook 'done' 'abc123'
+        Assert-Reason $reason
+        Assert-Silent
+        Add-Config $key $lift
+    }
     Set-Mark 'abc123' 1
     Invoke-Hook 'done' 'abc123'
-    Assert-Reason 'disabled globally'
+    Assert-Played 'done'
 }
 
 Invoke-TestCase 'hook prints nothing and exits 0' {
