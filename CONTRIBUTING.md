@@ -93,7 +93,9 @@ foreach ($f in 'buzzer.ps1', 'tests/run.ps1') {
 }
 ```
 
-Both suites and both linters run in CI on macOS, Linux and Windows. The
+CI runs both suites on macOS, Linux and Windows, and each linter once:
+shellcheck on Linux, PSScriptAnalyzer on Windows. The Rust port in `src/` gets
+`cargo fmt --check`, `cargo clippy` and `cargo test` on all three. The
 PowerShell suite is worth running even on a Mac — `pwsh` is happy there, and it
 catches the kind of bug that would otherwise only show up on someone else's
 machine.
