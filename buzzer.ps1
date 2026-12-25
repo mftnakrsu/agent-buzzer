@@ -540,11 +540,37 @@ function Remove-StaleMark {
 # Empty means UNKNOWN, and unknown means PLAY.
 # ---------------------------------------------------------------------------
 
+# Same ceiling as buzzer.sh, for the same reason: a focus check that never comes
+# back must not take the agent session down with it. None of the calls below
+# should hang, but Add-Type compiles in every new process and Get-Process can
+# stall on a loaded machine.
+$script:FocusTimeoutSeconds = 2
+$script:FocusProbeStuck = $false
+
 function Get-FrontmostApp {
     # Test/debug override. The single value "-" means "pretend focus could not
     # be detected", which is how the tests cover the unknown-focus path.
     if ($env:BUZZER_FAKE_FRONTMOST -eq '-') { return '' }
     if ($env:BUZZER_FAKE_FRONTMOST) { return $env:BUZZER_FAKE_FRONTMOST }
+    if ($script:FocusProbeStuck) { return '' }
+    try {
+        $probe = [PowerShell]::Create().AddScript(${function:Get-FrontmostAppProbe})
+        $answer = $probe.BeginInvoke()
+        if ($answer.AsyncWaitHandle.WaitOne($script:FocusTimeoutSeconds * 1000)) {
+            $name = [string]$probe.EndInvoke($answer)
+            $probe.Dispose()
+            return $name
+        }
+        # Left alone, not stopped: stopping waits for the very call that is stuck.
+        $script:FocusProbeStuck = $true
+    } catch {
+        # Unknown focus, as below.
+        $null = $_
+    }
+    return ''
+}
+
+function Get-FrontmostAppProbe {
     try {
         if (-not ('BuzzerWin32' -as [type])) {
             Add-Type -TypeDefinition @'
@@ -829,6 +855,9 @@ function Invoke-HookCommand {
         # Fail open, silently: the log is the only place this may surface.
         Write-BuzzerLog "hook failed: $_"
     }
+    # A plain exit first closes every runspace, so it would wait for the stuck
+    # focus probe after all.
+    if ($script:FocusProbeStuck) { [Environment]::Exit(0) }
     exit 0
 }
 
