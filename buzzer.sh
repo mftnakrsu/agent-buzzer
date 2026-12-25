@@ -1272,13 +1272,13 @@ cmd_doctor() {
       printf '  %-9s      NOT SET\n' "$event"
       problems=$((problems + 1))
     elif [ ! -r "$sound" ]; then
-      printf '  %-9s      MISSING: %s\n' "$event" "$sound"
+      printf '  %-9s      MISSING: %s\n' "$event" "$(tilde "$sound")"
       problems=$((problems + 1))
     elif ! audio_backend "$ext" >/dev/null; then
-      printf '  %-9s      UNPLAYABLE (.%s has no backend): %s\n' "$event" "$ext" "$sound"
+      printf '  %-9s      UNPLAYABLE (.%s has no backend): %s\n' "$event" "$ext" "$(tilde "$sound")"
       problems=$((problems + 1))
     else
-      printf '  %-9s      ok: %s\n' "$event" "$sound"
+      printf '  %-9s      ok: %s\n' "$event" "$(tilde "$sound")"
     fi
   done
   printf '\n'

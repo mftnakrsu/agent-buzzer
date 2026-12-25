@@ -1043,13 +1043,13 @@ function Show-Doctor {
             $out.Add(('  {0,-9}      NOT SET' -f $e))
             $problems++
         } elseif (-not (Test-Path -LiteralPath $sound)) {
-            $out.Add(('  {0,-9}      MISSING: {1}' -f $e, $sound))
+            $out.Add(('  {0,-9}      MISSING: {1}' -f $e, (Get-TildePath $sound)))
             $problems++
         } elseif ($backend -eq 'SoundPlayer' -and [IO.Path]::GetExtension($sound).ToLowerInvariant() -ne '.wav') {
-            $out.Add(('  {0,-9}      UNPLAYABLE (SoundPlayer is WAV-only): {1}' -f $e, $sound))
+            $out.Add(('  {0,-9}      UNPLAYABLE (SoundPlayer is WAV-only): {1}' -f $e, (Get-TildePath $sound)))
             $problems++
         } else {
-            $out.Add(('  {0,-9}      ok: {1}' -f $e, $sound))
+            $out.Add(('  {0,-9}      ok: {1}' -f $e, (Get-TildePath $sound)))
         }
     }
     $out.Add('')
