@@ -429,13 +429,30 @@ Invoke-TestCase 'hook survives an unset HOME' {
 # report. Home paths carry the username along with it. Kept in step with the
 # bash suite's "doctor leaks neither hostname nor home path".
 Invoke-TestCase 'doctor abbreviates the home path' {
-    Remove-Item Env:\BUZZER_HOME -ErrorAction SilentlyContinue
-    $out = Invoke-Cli 'doctor'
-    $env:BUZZER_HOME = $script:state
-    if ($out -like "*$HOME*") {
+    # A home of its own with the sounds inside it. A path outside the home has
+    # nothing to leak, and on a Windows runner the checkout is outside.
+    $fakeHome = Join-Path $script:state 'home'
+    New-Item -ItemType Directory -Force -Path "$fakeHome/.agent-buzzer" | Out-Null
+    Copy-Item -LiteralPath "$root/sounds/bird.wav" -Destination "$fakeHome/bird.wav"
+    Copy-Item -LiteralPath "$root/sounds/bird.wav" -Destination "$fakeHome/bird.mp3"
+    Set-Content -LiteralPath "$fakeHome/.agent-buzzer/config" `
+        -Value "done_sound=$fakeHome/bird.wav", "waiting_sound=$fakeHome/gone.wav", "error_sound=$fakeHome/bird.mp3"
+    # pwsh takes $HOME from USERPROFILE on Windows and from HOME elsewhere.
+    $saved = $env:HOME, $env:USERPROFILE
+    try {
+        $env:HOME = $env:USERPROFILE = $fakeHome
+        Remove-Item Env:\BUZZER_HOME
+        $out = Invoke-Buzzer -Payload '' 'doctor'
+    } finally {
+        $env:HOME, $env:USERPROFILE = $saved
+        $env:BUZZER_HOME = $script:state
+    }
+    if ($out.Contains($fakeHome)) {
         Add-Failure 'doctor prints the absolute home path; it should abbreviate to ~'
     }
-    Assert-Contains '~' $out 'doctor state section'
+    foreach ($want in @((Join-Path '~' '.agent-buzzer'), '~/bird.wav', '~/gone.wav', '~/bird.mp3')) {
+        Assert-Contains $want $out 'doctor output'
+    }
 }
 
 # An app whose name merely contains a terminal's name is a different app.

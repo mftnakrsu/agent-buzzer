@@ -1234,7 +1234,13 @@ test_default_config_never_names_a_missing_sound() {
 test_doctor_does_not_leak_hostname_or_home_path() {
   local fake_home out host
   fake_home="$STATE/doctorhome"
-  mkdir -p "$fake_home"
+  mkdir -p "$fake_home/.agent-buzzer"
+  # The sounds have to be in there too. A path outside the home has nothing to
+  # leak, and that is how the [sounds] section once printed them raw unnoticed.
+  cp "$ROOT/sounds/bird.wav" "$fake_home/bird.wav"
+  cp "$ROOT/sounds/bird.wav" "$fake_home/bird.mp3"
+  printf 'done_sound=%s\nwaiting_sound=%s\nerror_sound=%s\n' "$fake_home/bird.wav" \
+    "$fake_home/gone.wav" "$fake_home/bird.mp3" >"$fake_home/.agent-buzzer/config"
   out=$(env -u BUZZER_HOME HOME="$fake_home" BUZZER_FAKE_FRONTMOST="-" \
     "${BUZZER_CMD[@]}" doctor 2>&1)
 
@@ -1259,6 +1265,8 @@ test_doctor_does_not_leak_hostname_or_home_path() {
   # Linux and Git Bash, and hard-coding one of them made CI red on the other two.
   assert_contains "[platform]" "$out" "doctor platform section"
   assert_contains "kernel" "$out" "doctor platform section"
+  assert_contains ": ~/bird.wav" "$out" "doctor sounds section"
+  assert_contains ": ~/gone.wav" "$out" "doctor sounds section"
 }
 
 # agent-buzzer is not a Claude Code accessory. Keeping its config and logs

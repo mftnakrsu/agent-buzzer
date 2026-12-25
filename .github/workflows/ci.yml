@@ -114,7 +114,6 @@ jobs:
           BUZZER_BIN="$wrapper" ./tests/run.sh
 
       - name: Silence rules (PowerShell)
-        if: runner.os == 'Windows'
         shell: pwsh
         run: pwsh -File tests/run.ps1
 
