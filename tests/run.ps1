@@ -244,6 +244,26 @@ Invoke-TestCase 'per-event disable affects only that event' {
     Assert-Played 'waiting'
 }
 
+Invoke-TestCase 'gate defaults play when keys are omitted' {
+    $bird = Join-Path (Join-Path $root 'sounds') 'bird.wav'
+    Set-Content -LiteralPath (Join-Path $script:state 'config') -Value @"
+volume=0.7
+done_sound=$bird
+"@ -Encoding UTF8
+    $env:BUZZER_FAKE_NOW = '23:30'
+    # The threshold default is pinned from below too: a short turn stays
+    # silent and names the literal 30s default.
+    Set-Mark 'abc123' 5
+    Invoke-Hook 'done' 'abc123'
+    Assert-Silent
+    Assert-Reason '< 30s'
+    Clear-Played
+
+    Set-Mark 'abc123' 120
+    Invoke-Hook 'done' 'abc123'
+    Assert-Played 'done'
+}
+
 Invoke-TestCase 'quiet hours off ignores the window' {
     $env:BUZZER_FAKE_NOW = '23:30'
     Invoke-Hook 'done' ''
