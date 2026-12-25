@@ -613,6 +613,41 @@ test_missing_sound_file_does_not_error() {
   assert_contains "sound not readable" "$(cat "$STATE/log")" "log"
 }
 
+test_shield_silences_what_nobody_redirected() {
+  # The other "prints nothing" tests only meet commands that carry their own
+  # 2>/dev/null, so they pass without hook_mode_shield. This noise gets past
+  # that: a mkdir that talks on stdout, and a log that is a directory, which
+  # bash reports on stderr before the 2>/dev/null behind it applies.
+  local out
+  mkdir -p "$STATE/fakebin" "$STATE/log"
+  cat >"$STATE/fakebin/mkdir" <<EOF
+#!/bin/sh
+echo "noise from mkdir"
+exec "$(command -v mkdir)" "\$@"
+EOF
+  chmod +x "$STATE/fakebin/mkdir"
+
+  # 'buzzer test' has no shield. If even that is quiet, this test is hollow.
+  out=$(PATH="$STATE/fakebin:$PATH" cli test 'done' 2>&1)
+  assert_contains "noise from mkdir" "$out" "output without the shield"
+  assert_contains "$STATE/log" "$out" "output without the shield"
+
+  out=$(PATH="$STATE/fakebin:$PATH" hook 'done' "" 2>&1)
+  assert_eq "" "$out" "hook output"
+  out=$(printf '{"session_id":"s1"}' |
+    env PATH="$STATE/fakebin:$PATH" BUZZER_HOME="$STATE" "${BUZZER_CMD[@]}" mark 2>&1)
+  assert_eq "" "$out" "mark output"
+}
+
+test_crashing_hook_still_exits_zero() {
+  # errexit from the environment turns the first command that fails, here
+  # playing a sound that is not there, into a crash in the middle of the hook.
+  set_cfg done_sound "$STATE/does-not-exist.wav"
+  printf '{}' | env SHELLOPTS=errexit BUZZER_HOME="$STATE" BUZZER_FAKE_FRONTMOST="-" \
+    "${BUZZER_CMD[@]}" hook 'done'
+  assert_eq "0" "$?" "exit status after a crash"
+}
+
 # ---------------------------------------------------------------------------
 # Never block
 # ---------------------------------------------------------------------------
@@ -1280,6 +1315,8 @@ run_test "hook survives a missing state directory" test_hook_survives_missing_ho
 run_test "hook survives empty stdin" test_hook_survives_empty_stdin
 run_test "unknown event is silent and exits 0" test_unknown_event_is_silent_and_exits_zero
 run_test "missing sound file does not error" test_missing_sound_file_does_not_error
+run_test "the shield silences what nobody redirected" test_shield_silences_what_nobody_redirected
+run_test "a crashing hook still exits 0" test_crashing_hook_still_exits_zero
 
 run_test "hook returns immediately while the sound plays" test_hook_returns_immediately_while_sound_plays
 
