@@ -94,8 +94,40 @@ function Get-TildePath {
 $script:ConfigFile = Join-Path $script:BuzzerHome 'config'
 $script:MarksDir = Join-Path $script:BuzzerHome 'marks'
 $script:LogFile = Join-Path $script:BuzzerHome 'log'
+$script:ConfigLock = "$script:ConfigFile.lock"
+$script:ConfigLockTimeout = 5
 $script:ScriptDir = Split-Path -Parent $PSCommandPath
 $script:DecisionReason = ''
+
+# Writes a file through a scratch file of this process alone and swaps it in,
+# so nobody ever reads half a file.
+#
+# Not Move-Item -Force: that deletes the old file before it moves the new one.
+# File.Replace needs a file to replace, hence File.Move for the first write, and
+# [NullString]::Value because PowerShell turns a plain $null into an empty path.
+function Write-FileAtomic {
+    param([string]$Path, $Value, [int]$Tries = 1)
+    $scratch = "$Path.tmp.$PID"
+    try {
+        Set-Content -LiteralPath $scratch -Value $Value -Encoding UTF8 -ErrorAction Stop
+        while ($true) {
+            try {
+                if (Test-Path -LiteralPath $Path) {
+                    [System.IO.File]::Replace($scratch, $Path, [NullString]::Value, $true)
+                } else {
+                    [System.IO.File]::Move($scratch, $Path)
+                }
+                return
+            } catch {
+                # Windows refuses the swap while somebody is reading the file.
+                if (--$Tries -lt 1) { throw }
+                Start-Sleep -Milliseconds 20
+            }
+        }
+    } finally {
+        Remove-Item -LiteralPath $scratch -Force -ErrorAction SilentlyContinue
+    }
+}
 
 # ---------------------------------------------------------------------------
 # Logging
@@ -115,7 +147,9 @@ function Write-BuzzerLog {
         if ($lines.Count -gt $script:LogMax) {
             $first = $lines.Count - $script:LogKeep
             $keep = $lines[$first..($lines.Count - 1)]
-            Set-Content -LiteralPath $script:LogFile -Value $keep -Encoding UTF8
+            # One try and no lock: this runs inside hooks, and hooks must never
+            # wait on each other. The next one trims if this one could not.
+            Write-FileAtomic $script:LogFile $keep
         }
     } catch {
         # Logging must never be the reason anything fails, and there is nowhere
@@ -195,18 +229,52 @@ subagent_sound=$done
 subagent_volume=0.35
 subagent_repeat=1
 "@
-    Set-Content -LiteralPath $script:ConfigFile -Value $content -Encoding UTF8
+    Write-FileAtomic $script:ConfigFile $content
+}
+
+# The config lock, on the same file and for the same reason as cfg_lock in
+# buzzer.sh: without it, two commands that both read the old config each write
+# back only their own change.
+#
+# CreateNew makes the kernel create the file or refuse, with no window in
+# between. New-Item cannot be the lock: it looks for the item first and creates
+# it second, so two processes can both be told they made it.
+#
+# Returns the open file, or $null if it was still taken after $Seconds. Dispose()
+# is the release: DeleteOnClose removes the file along with the handle. As in
+# buzzer.sh, nothing here ever removes a lock it did not take.
+function Enter-ConfigLock {
+    param([int]$Seconds)
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        try {
+            return [System.IO.FileStream]::new($script:ConfigLock, [System.IO.FileMode]::CreateNew,
+                [System.IO.FileAccess]::Write, [System.IO.FileShare]::None, 1, [System.IO.FileOptions]::DeleteOnClose)
+        } catch {
+            if ($clock.Elapsed.TotalSeconds -ge $Seconds) { return $null }
+            Start-Sleep -Milliseconds 50
+        }
+    }
 }
 
 function Initialize-BuzzerConfig {
+    $lock = $null
     try {
         if (-not (Test-Path -LiteralPath $script:MarksDir)) {
             New-Item -ItemType Directory -Force -Path $script:MarksDir | Out-Null
         }
-        if (-not (Test-Path -LiteralPath $script:ConfigFile)) { Write-DefaultConfig }
+        if (-not (Test-Path -LiteralPath $script:ConfigFile)) {
+            # Locked too, or the defaults could land on top of a setting that was
+            # saved a moment ago. Not waiting for it, because hooks come through
+            # here: whoever holds it is writing the config already.
+            $lock = Enter-ConfigLock 0
+            if ($lock -and -not (Test-Path -LiteralPath $script:ConfigFile)) { Write-DefaultConfig }
+        }
         return $true
     } catch {
         return $false
+    } finally {
+        if ($lock) { $lock.Dispose() }
     }
 }
 
@@ -277,14 +345,23 @@ function Get-EventVolume {
     return '0.7'
 }
 
+# Only commands come through here, never a hook. A write that did not happen
+# ends the command right here, so no caller can go on and claim success.
 function Set-ConfigValue {
     param([string]$Key, [string]$Value)
+    $lock = $null
     try {
-        if (-not (Initialize-BuzzerConfig)) { return $false }
+        [void](Initialize-BuzzerConfig)
+        $lock = Enter-ConfigLock $script:ConfigLockTimeout
+        if (-not $lock) {
+            $name = Get-TildePath $script:ConfigLock
+            if (-not (Test-Path -LiteralPath $script:ConfigLock)) { throw "could not create $name within ${script:ConfigLockTimeout}s" }
+            throw "another buzzer is writing the config; gave up after ${script:ConfigLockTimeout}s. If nothing else is running, remove $name"
+        }
         $pattern = '^\s*' + [regex]::Escape($Key) + '\s*='
         $written = $false
         $out = New-Object System.Collections.Generic.List[string]
-        foreach ($line in Get-Content -LiteralPath $script:ConfigFile) {
+        foreach ($line in Get-Content -LiteralPath $script:ConfigFile -ErrorAction Stop) {
             if ($line -match $pattern) {
                 if (-not $written) {
                     $out.Add("$Key=$Value")
@@ -295,10 +372,12 @@ function Set-ConfigValue {
             $out.Add($line)
         }
         if (-not $written) { $out.Add("$Key=$Value") }
-        Set-Content -LiteralPath $script:ConfigFile -Value $out -Encoding UTF8
-        return $true
+        Write-FileAtomic $script:ConfigFile $out -Tries 50
     } catch {
-        return $false
+        Write-Error "could not write $(Get-TildePath $script:ConfigFile): $($_.Exception.Message)"
+        exit 1
+    } finally {
+        if ($lock) { $lock.Dispose() }
     }
 }
 
@@ -809,11 +888,7 @@ function Set-EventSound {
         $script:ExitCode = 1
         return
     }
-    if (-not (Set-ConfigValue "${EventName}_sound" $path)) {
-        Write-Error "could not write $script:ConfigFile"
-        $script:ExitCode = 1
-        return
-    }
+    [void](Set-ConfigValue "${EventName}_sound" $path)
     Write-Output "$EventName -> $path"
 }
 
