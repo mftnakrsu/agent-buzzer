@@ -104,6 +104,11 @@ The rules are checked in order, and the first one that matches wins:
 | 4 | your own terminal is the frontmost app → silent | on |
 | 5 | otherwise → play | |
 
+Rule 2 needs two different times. The same time for start and end is not a
+window, so the command line refuses it and leaves the config as it was; to
+silence everything, use `buzzer off`. In a config file that already has it, it
+still means "never quiet", and `buzzer doctor` says that the window is empty.
+
 Rule 3 only applies to `done` and `error`, which are the only turn-scoped
 events. Being asked for permission two seconds in is exactly when you want to
 know, so `waiting` and `subagent` skip it.

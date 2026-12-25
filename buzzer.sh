@@ -448,7 +448,8 @@ hhmm_to_min() {
 
 # in_quiet_window <now> <from> <to> — 0 if now is inside the window.
 # Anything unparseable returns 1 (not quiet), because failing towards "play" is
-# the safe direction.
+# the safe direction. So does an empty window: the CLI refuses to set one, but a
+# config file can still hold it.
 in_quiet_window() {
   local n f t
   n=$(hhmm_to_min "$1") || return 1
@@ -461,6 +462,13 @@ in_quiet_window() {
     # Wraps midnight, e.g. 23:00-08:00: inside if after 'from' OR before 'to'.
     [ "$n" -ge "$f" ] || [ "$n" -lt "$t" ]
   fi
+}
+
+# empty_quiet_window <from> <to> — 0 if both ends are the same time, so nothing
+# is inside. Compared as times, not as text: 8:00 is 08:00.
+empty_quiet_window() {
+  local f t
+  f=$(hhmm_to_min "$1") && t=$(hhmm_to_min "$2") && [ "$f" -eq "$t" ]
 }
 
 # ---------------------------------------------------------------------------
@@ -1063,6 +1071,17 @@ cmd_volume() {
   fi
 }
 
+# require_quiet_window [from] [to] — refuses a window that starts and ends at
+# the same time. An end that is not given is read from the config.
+require_quiet_window() {
+  local from="${1:-$(cfg_get quiet_start 23:00)}" to="${2:-$(cfg_get quiet_end 08:00)}"
+  empty_quiet_window "$from" "$to" || return 0
+  err "quiet hours cannot start and end at the same time ($from-$to)"
+  printf 'Give two different times: buzzer quiet-hours <from> <to>   (e.g. 23:00 08:00)\n' >&2
+  printf 'To silence everything, use "buzzer off".\n' >&2
+  return 1
+}
+
 cmd_quiet_hours() {
   local from="${1-}" to="${2-}"
   ensure_config
@@ -1073,6 +1092,7 @@ cmd_quiet_hours() {
       return 0
       ;;
     on | true)
+      require_quiet_window || return 1
       cfg_set quiet_hours true || return 1
       printf 'quiet hours on (%s-%s)\n' "$(cfg_get quiet_start 23:00)" "$(cfg_get quiet_end 08:00)"
       return 0
@@ -1083,6 +1103,7 @@ cmd_quiet_hours() {
     printf '       buzzer quiet-hours off\n' >&2
     return 1
   fi
+  require_quiet_window "$from" "$to" || return 1
   cfg_set quiet_start "$from" || return 1
   cfg_set quiet_end "$to" || return 1
   cfg_set quiet_hours true || return 1
@@ -1178,7 +1199,7 @@ cmd_status() {
 
 cmd_doctor() {
   ensure_config
-  local problems=0 warnings=0 event sound ext backend front
+  local problems=0 warnings=0 event sound ext backend front from to
 
   printf 'agent-buzzer %s — doctor\n\n' "$VERSION"
 
@@ -1211,6 +1232,12 @@ cmd_doctor() {
       "$(find "$MARKS_DIR" -type f 2>/dev/null | wc -l | tr -d ' ')"
   else
     printf '  marks           %s (MISSING — turn duration will always be unknown, so everything plays)\n' "$(tilde "$MARKS_DIR")"
+    warnings=$((warnings + 1))
+  fi
+  from=$(cfg_get quiet_start 23:00)
+  to=$(cfg_get quiet_end 08:00)
+  if empty_quiet_window "$from" "$to"; then
+    printf '  quiet hours     %s-%s is EMPTY: start and end are the same time, so it is never quiet\n' "$from" "$to"
     warnings=$((warnings + 1))
   fi
   printf '\n'
@@ -1367,6 +1394,16 @@ cmd_config() {
     cfg_get "$key" ""
     return 0
   fi
+  # Setting one end at a time, or only the switch, gets to an empty window too.
+  case "$key" in
+    quiet_start) require_quiet_window "$value" || return 1 ;;
+    quiet_end) require_quiet_window "" "$value" || return 1 ;;
+    quiet_hours)
+      case $(printf '%s' "$value" | tr '[:upper:]' '[:lower:]') in
+        true | 1 | yes | on) require_quiet_window || return 1 ;;
+      esac
+      ;;
+  esac
   cfg_set "$key" "$value" || return 1
   printf '%s=%s\n' "$key" "$value"
 }

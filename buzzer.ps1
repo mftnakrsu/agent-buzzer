@@ -392,7 +392,8 @@ function Get-MinuteOfDay {
 }
 
 # Anything unparseable answers $false (not quiet), because failing towards
-# "play" is the safe direction.
+# "play" is the safe direction. So does an empty window: the CLI refuses to set
+# one, but a config file can still hold it.
 function Test-QuietWindow {
     param([string]$Now, [string]$From, [string]$To)
     $n = Get-MinuteOfDay $Now
@@ -403,6 +404,14 @@ function Test-QuietWindow {
     if ($f -lt $t) { return ($n -ge $f -and $n -lt $t) }
     # Wraps midnight, e.g. 23:00-08:00: inside if after 'from' OR before 'to'.
     return ($n -ge $f -or $n -lt $t)
+}
+
+# Both ends are the same time, so nothing is inside. Compared as times, not as
+# text: 8:00 is 08:00.
+function Test-EmptyQuietWindow {
+    param([string]$From, [string]$To)
+    $f = Get-MinuteOfDay $From
+    return ($f -ge 0 -and $f -eq (Get-MinuteOfDay $To))
 }
 
 # ---------------------------------------------------------------------------
@@ -905,6 +914,12 @@ function Show-Doctor {
         $out.Add("  marks           $(Get-TildePath $script:MarksDir) (MISSING — turn duration always unknown, so everything plays)")
         $warnings++
     }
+    $from = Get-ConfigValue 'quiet_start' '23:00'
+    $to = Get-ConfigValue 'quiet_end' '08:00'
+    if (Test-EmptyQuietWindow $from $to) {
+        $out.Add("  quiet hours     $from-$to is EMPTY: start and end are the same time, so it is never quiet")
+        $warnings++
+    }
     $out.Add('')
 
     $out.Add('[audio]')
@@ -1077,6 +1092,17 @@ function Show-SoundList {
     Write-Output 'Use any of these by name: buzzer.ps1 set done bird.wav'
 }
 
+# Refuses a window that starts and ends at the same time. An end that is not
+# given is read from the config.
+function Test-QuietWindowLoud {
+    param([string]$From, [string]$To)
+    if (-not $From) { $From = Get-ConfigValue 'quiet_start' '23:00' }
+    if (-not $To) { $To = Get-ConfigValue 'quiet_end' '08:00' }
+    if (-not (Test-EmptyQuietWindow $From $To)) { return $true }
+    Write-Error "quiet hours cannot start and end at the same time ($From-$To). Give two different times: buzzer.ps1 quiet-hours <from> <to>   (e.g. 23:00 08:00). To silence everything, use buzzer.ps1 off"
+    return $false
+}
+
 function Set-QuietHour {
     param([string]$From, [string]$To)
     [void](Initialize-BuzzerConfig)
@@ -1086,12 +1112,20 @@ function Set-QuietHour {
         return
     }
     if ($From -in @('on', 'true')) {
+        if (-not (Test-QuietWindowLoud)) {
+            $script:ExitCode = 1
+            return
+        }
         [void](Set-ConfigValue 'quiet_hours' 'true')
         Write-Output "quiet hours on ($(Get-ConfigValue 'quiet_start' '23:00')-$(Get-ConfigValue 'quiet_end' '08:00'))"
         return
     }
     if ((Get-MinuteOfDay $From) -lt 0 -or (Get-MinuteOfDay $To) -lt 0) {
         Write-Error 'usage: buzzer.ps1 quiet-hours <from> <to>   (e.g. 23:00 08:00), or quiet-hours off'
+        $script:ExitCode = 1
+        return
+    }
+    if (-not (Test-QuietWindowLoud $From $To)) {
         $script:ExitCode = 1
         return
     }
@@ -1181,6 +1215,14 @@ switch ($Command.ToLowerInvariant()) {
             Get-Content -LiteralPath $script:ConfigFile
         } elseif (-not $arg1) {
             Write-Output (Get-ConfigValue $arg0 '')
+        } elseif ($arg0 -eq 'quiet_start' -and -not (Test-QuietWindowLoud -From $arg1)) {
+            # Setting one end at a time, or only the switch, gets to an empty
+            # window too.
+            $script:ExitCode = 1
+        } elseif ($arg0 -eq 'quiet_end' -and -not (Test-QuietWindowLoud -To $arg1)) {
+            $script:ExitCode = 1
+        } elseif ($arg0 -eq 'quiet_hours' -and $arg1 -in @('true', '1', 'yes', 'on') -and -not (Test-QuietWindowLoud)) {
+            $script:ExitCode = 1
         } else {
             [void](Set-ConfigValue $arg0 $arg1)
             Write-Output "$arg0=$arg1"

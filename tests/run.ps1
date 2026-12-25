@@ -283,6 +283,19 @@ Invoke-TestCase 'quiet hours end boundary is awake' {
     Assert-Silent
 }
 
+# The CLI refuses this window, but a config file can still hold one. Reading it
+# as "always quiet" would silence somebody without a word.
+Invoke-TestCase 'equal quiet hours in the config are never quiet' {
+    Add-Config 'quiet_hours' 'true'
+    Add-Config 'quiet_end' '23:00'
+    foreach ($now in @('23:00', '12:00')) {
+        Clear-Played
+        $env:BUZZER_FAKE_NOW = $now
+        Invoke-Hook 'done' ''
+        Assert-Played 'done'
+    }
+}
+
 Invoke-TestCase 'unknown focus plays' {
     $env:TERM_PROGRAM = 'vscode'
     $env:BUZZER_FAKE_FRONTMOST = '-'
@@ -503,6 +516,49 @@ Invoke-TestCase 'set rejects an unknown event' {
     $out = Invoke-Cli 'set' 'nosuchevent' 'bird.wav'
     Assert-Contains 'done' $out 'error message'
     Assert-Contains 'subagent' $out 'error message'
+}
+
+# The command must exit the way it does for any other invalid value, name a way
+# out, and leave the config alone.
+function Assert-EmptyWindowRefused {
+    $config = Join-Path $script:state 'config'
+    $before = Get-Content -LiteralPath $config -Raw
+    # "$_" is the bare message. Out-String would wrap it to the terminal's width.
+    $out = (& $buzzer @args 2>&1 | ForEach-Object { "$_" }) -join ' '
+    Assert-Equal 1 $LASTEXITCODE "exit code of '$args'"
+    Assert-Contains 'buzzer.ps1 quiet-hours <from> <to>' $out "message of '$args'"
+    if ((Get-Content -LiteralPath $config -Raw) -cne $before) {
+        Add-Failure "'$args' changed the config: $((Select-String -LiteralPath $config -Pattern '^quiet_').Line -join ' ')"
+    }
+}
+
+Invoke-TestCase 'an empty quiet window is refused' {
+    # The config runs from 23:00 to 08:00. Setting one end at a time gets to an
+    # empty window too, and 8:00 is the same time as 08:00.
+    Assert-EmptyWindowRefused 'quiet-hours' '23:00' '23:00'
+    Assert-EmptyWindowRefused 'quiet-hours' '8:00' '08:00'
+    Assert-EmptyWindowRefused 'config' 'quiet_start' '8:00'
+    Assert-EmptyWindowRefused 'config' 'quiet_end' '23:00'
+}
+
+Invoke-TestCase 'an empty quiet window cannot be switched on' {
+    Add-Config 'quiet_end' '23:00'
+    Assert-EmptyWindowRefused 'quiet-hours' 'on'
+    Assert-EmptyWindowRefused 'config' 'quiet_hours' 'Yes'
+    # Off, and a different end, are the ways out. Neither may be refused.
+    foreach ($command in @(@('config', 'quiet_hours', 'off'), @('config', 'quiet_end', '08:00'), @('quiet-hours', 'on'))) {
+        Invoke-Cli @command | Out-Null
+        Assert-Equal 0 $LASTEXITCODE "exit code of '$command'"
+    }
+    Assert-Equal 'true' (Invoke-Cli 'config' 'quiet_hours').Trim() 'quiet_hours'
+}
+
+Invoke-TestCase 'doctor names an empty quiet window' {
+    if ((Invoke-Cli 'doctor') -like '*EMPTY*') { Add-Failure 'doctor calls 23:00-08:00 an empty window' }
+    Add-Config 'quiet_end' '23:00'
+    Assert-Contains '23:00-23:00 is EMPTY' (Invoke-Cli 'doctor') 'doctor output'
+    # Sounds still play, so this is a warning and not a broken setup.
+    Assert-Equal 0 $LASTEXITCODE 'doctor exit code'
 }
 
 Invoke-TestCase 'list shows every event' {
