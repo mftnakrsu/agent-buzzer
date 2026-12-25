@@ -522,6 +522,132 @@ Invoke-TestCase 'out-of-range volume falls back' {
     Assert-Contains '|0.7|' (Get-PlayedContent) 'played record'
 }
 
+# Two commands can run at once, and a hook can read the config in the middle of
+# one, so this needs real processes. Mirrors the "Concurrent writers" section of
+# the bash suite.
+Invoke-TestCase 'concurrent config writes are not lost' {
+    # A different key each, so whatever is missing at the end was silently
+    # dropped. There is no config yet, which puts writing the defaults in the
+    # race as well.
+    $wanted = [ordered]@{
+        'volume 0.11 done' = 'done_volume=0.11'; 'volume 0.22 waiting' = 'waiting_volume=0.22'
+        'volume 0.33 error' = 'error_volume=0.33'; 'volume 0.44 subagent' = 'subagent_volume=0.44'
+        'disable waiting' = 'waiting_enabled=false'; 'disable error' = 'error_enabled=false'
+        'threshold 77' = 'threshold_seconds=77'; 'off' = 'enabled=false'
+    }
+    $config = Join-Path $script:state 'config'
+    Remove-Item -LiteralPath $config
+    $gate = Join-Path $script:state 'gate'
+    # They wait for each other behind a gate, because processes started one
+    # after the other hardly ever collide. New-Item looks for an item first and
+    # creates it second. The stand-in holds that window open, so a lock made
+    # with New-Item loses writes every time and not now and then.
+    Set-Content -LiteralPath "$gate.ps1" -Value @'
+$gate, $buzzer = $args[0, 1]
+$command = @($args[2..($args.Count - 1)])
+function New-Item {
+    param([string]$ItemType, [string]$Path, [switch]$Force)
+    if (-not $Force -and (Test-Path -LiteralPath $Path)) { throw "$Path already exists" }
+    Start-Sleep -Milliseconds 300
+    Microsoft.PowerShell.Management\New-Item -ItemType $ItemType -Path $Path -Force
+}
+Set-Content -LiteralPath "$gate.ready.$PID" -Value ''
+while (-not (Test-Path -LiteralPath $gate)) { Start-Sleep -Milliseconds 2 }
+& $buzzer @command *> "$gate.out.$PID"
+'@
+    $writers = @(foreach ($command in $wanted.Keys) {
+            Start-Process -FilePath $psExe -PassThru -NoNewWindow `
+                -ArgumentList "-NoProfile -File `"$gate.ps1`" `"$gate`" `"$buzzer`" $command"
+        })
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while (@(Get-ChildItem -Path "$gate.ready.*").Count -lt $writers.Count -and $clock.Elapsed.TotalSeconds -lt 60) {
+        Start-Sleep -Milliseconds 20
+    }
+    Set-Content -LiteralPath $gate -Value ''
+
+    # Meanwhile, read: a half-written file has lost its last line. A file that
+    # cannot be opened is no evidence, Windows refuses that during the swap.
+    $torn = 0
+    while (@($writers | Where-Object { -not $_.HasExited }).Count) {
+        try { $text = [IO.File]::ReadAllText($config) } catch { continue }
+        if ($text.TrimEnd() -notlike '*subagent_repeat=1') { $torn++ }
+    }
+    if ($torn) { Add-Failure "a reader found a half-written config $torn time(s)" }
+
+    $lines = @(Get-Content -LiteralPath $config)
+    foreach ($want in $wanted.Values) {
+        if (@($lines -eq $want).Count -ne 1) { Add-Failure "a concurrent write was lost: $want" }
+    }
+    $litter = @(Get-ChildItem -Path "${config}?*").Name
+    if ($litter) { Add-Failure "left behind: $litter" }
+    if ($script:errors) { Get-Content -Path "$gate.out.*" | ForEach-Object { Add-Failure $_ } }
+}
+
+# Exact where a race would depend on timing: a reader that already has the file
+# open keeps the old one whole when a new one is swapped in, and loses it when
+# the file is rewritten in place.
+Invoke-TestCase 'config and log are swapped, not rewritten in place' {
+    Set-Content -LiteralPath (Join-Path $script:state 'log') -Value (1..160 | ForEach-Object { "2020-01-01T00:00:00+00:00 seed $_" })
+    foreach ($case in @(@('config', { Invoke-Cli 'threshold' '99' }), @('log', { Invoke-Hook 'done' '' }))) {
+        $name, $write = $case
+        $path = Join-Path $script:state $name
+        $before = Get-Content -LiteralPath $path -Raw
+        $reader = New-Object IO.StreamReader([IO.File]::Open($path, 'Open', 'Read', 'ReadWrite, Delete'))
+        & $write | Out-Null
+        $kept = $reader.ReadToEnd()
+        $reader.Dispose()
+        if (-not $kept.StartsWith($before, 'Ordinal')) { Add-Failure "the $name was rewritten in place" }
+        if ((Get-Content -LiteralPath $path -Raw).StartsWith($before, 'Ordinal')) { Add-Failure "the $name was not rewritten at all" }
+    }
+}
+
+Invoke-TestCase 'a held config lock is never walked past' {
+    # However old it looks. Deliberately slow: it waits out the full timeout to
+    # prove that the writer gives up rather than takes.
+    $lock = Join-Path $script:state 'config.lock'
+    Set-Content -LiteralPath $lock -Value ''
+    (Get-Item -LiteralPath $lock).LastWriteTime = (Get-Date).AddHours(-1)
+    $out = (& $buzzer 'threshold' '99' 2>&1 | ForEach-Object { "$_" }) -join ' '
+    if ((Get-Content -LiteralPath (Join-Path $script:state 'config')) -contains 'threshold_seconds=99') {
+        Add-Failure 'the write went through although somebody else held the lock'
+    }
+    if (-not (Test-Path -LiteralPath $lock)) { Add-Failure "the holder's lock was deleted out from under it" }
+    # Said out loud, with the name of the thing to remove by hand.
+    Assert-Contains 'another buzzer is writing the config' $out 'a refused write'
+    Assert-Contains 'config.lock' $out 'a refused write'
+}
+
+Invoke-TestCase 'a hook does not wait for the config lock' {
+    # Without a config a hook writes the defaults, which takes the lock. A lock
+    # that somebody left behind must not cost every turn the whole timeout.
+    Remove-Item -LiteralPath (Join-Path $script:state 'config')
+    Set-Content -LiteralPath (Join-Path $script:state 'config.lock') -Value ''
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    Invoke-Hook 'done' ''
+    if ($clock.Elapsed.TotalSeconds -ge 5) { Add-Failure "the hook took $($clock.Elapsed.TotalSeconds)s" }
+    Assert-Played 'done'
+    # Nor may it write them anyway: the holder could be saving a setting.
+    if (Test-Path -LiteralPath (Join-Path $script:state 'config')) { Add-Failure 'the defaults were written past a held lock' }
+}
+
+Invoke-TestCase 'a refused config write reports failure' {
+    # Every command that writes the config, against a config that cannot be
+    # written. None of them may say that it worked, or exit 0.
+    $config = Join-Path $script:state 'config'
+    Remove-Item -LiteralPath $config
+    New-Item -ItemType Directory -Path $config | Out-Null
+    foreach ($command in @(
+            @('on'), @('off'), @('enable', 'done'), @('disable', 'done'), @('threshold', '5'),
+            @('volume', '0.5'), @('volume', '0.5', 'done'), @('set', 'done', 'bird.wav'), @('config', 'volume', '0.5'),
+            @('quiet-hours', 'on'), @('quiet-hours', 'off'), @('quiet-hours', '22:00', '07:00'))) {
+        $out = & $buzzer @command 2>$null | Out-String
+        if ($LASTEXITCODE -ne 1 -or $out.Trim()) {
+            Add-Failure "'$command' claimed success: exit $LASTEXITCODE, output '$($out.Trim())'"
+        }
+    }
+    if (Test-Path -LiteralPath "$config.lock") { Add-Failure 'a refused write left its lock behind' }
+}
+
 Invoke-TestCase 'status agrees with the hook' {
     Add-Config 'quiet_hours' 'true'
     $env:BUZZER_FAKE_NOW = '23:30'
