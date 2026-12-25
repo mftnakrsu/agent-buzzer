@@ -1228,6 +1228,36 @@ test_hook_returns_when_focus_detection_hangs() {
   assert_played 'done'
 }
 
+# Nor may that detector outlive the hook, or a wedged window server collects
+# one stuck process per turn. BUZZER_FAKE_OS picks the macOS probe everywhere,
+# because the X11 one is not killed today: it runs xdotool inside $(...), one
+# level below where pkill -P looks.
+test_stuck_focus_detector_is_killed() {
+  local pid waited=0
+  mkdir -p "$STATE/fakebin"
+  cat >"$STATE/fakebin/osascript" <<EOF
+#!/bin/sh
+echo \$\$ >"$STATE/detector"
+exec sleep 30
+EOF
+  chmod +x "$STATE/fakebin/osascript"
+  FF=""
+  PATH="$STATE/fakebin:$PATH" BUZZER_FAKE_OS=macos hook 'done' ""
+
+  pid=$(cat "$STATE/detector" 2>/dev/null)
+  if [ -z "$pid" ]; then
+    fail_with "the fake detector never ran"
+    return
+  fi
+  while kill -0 "$pid" 2>/dev/null && [ "$waited" -lt 20 ]; do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  if kill -9 "$pid" 2>/dev/null; then
+    fail_with "the stuck detector was still running after the hook returned"
+  fi
+}
+
 test_hooks_snippet_covers_every_event() {
   local out event
   out=$(cli hooks)
@@ -1302,6 +1332,9 @@ run_test "doctor leaks neither hostname nor home path" test_doctor_does_not_leak
 run_test "state lives outside any one agent's directory" test_state_lives_outside_any_single_agents_directory
 run_test "a lookalike app name still plays" test_lookalike_app_names_still_play
 run_test "a hanging focus detector does not block" test_hook_returns_when_focus_detection_hangs
+# Git Bash has no pkill, and buzzer.sh has no focus detector there to kill.
+command -v pkill >/dev/null 2>&1 &&
+  run_test "a stuck focus detector is killed" test_stuck_focus_detector_is_killed
 run_test "terminal_app override wins" test_terminal_app_override_wins
 run_test "terminal_app override ignores case" test_terminal_app_override_is_case_insensitive
 
