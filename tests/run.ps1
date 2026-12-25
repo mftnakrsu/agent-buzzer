@@ -435,8 +435,12 @@ Invoke-TestCase 'doctor abbreviates the home path' {
     New-Item -ItemType Directory -Force -Path "$fakeHome/.agent-buzzer" | Out-Null
     Copy-Item -LiteralPath "$root/sounds/bird.wav" -Destination "$fakeHome/bird.wav"
     Copy-Item -LiteralPath "$root/sounds/bird.wav" -Destination "$fakeHome/bird.mp3"
+    # Next to the home, not in it, although the name starts the same.
+    $sibling = "$fakeHome-old/bird.wav"
+    New-Item -ItemType Directory -Force -Path "$fakeHome-old" | Out-Null
+    Copy-Item -LiteralPath "$root/sounds/bird.wav" -Destination $sibling
     Set-Content -LiteralPath "$fakeHome/.agent-buzzer/config" `
-        -Value "done_sound=$fakeHome/bird.wav", "waiting_sound=$fakeHome/gone.wav", "error_sound=$fakeHome/bird.mp3"
+        -Value "done_sound=$fakeHome/bird.wav", "waiting_sound=$fakeHome/gone.wav", "error_sound=$fakeHome/bird.mp3", "subagent_sound=$sibling"
     # pwsh takes $HOME from USERPROFILE on Windows and from HOME elsewhere.
     $saved = $env:HOME, $env:USERPROFILE
     try {
@@ -447,10 +451,10 @@ Invoke-TestCase 'doctor abbreviates the home path' {
         $env:HOME, $env:USERPROFILE = $saved
         $env:BUZZER_HOME = $script:state
     }
-    if ($out.Contains($fakeHome)) {
+    if ($out.Replace($sibling, '').Contains($fakeHome)) {
         Add-Failure 'doctor prints the absolute home path; it should abbreviate to ~'
     }
-    foreach ($want in @((Join-Path '~' '.agent-buzzer'), '~/bird.wav', '~/gone.wav', '~/bird.mp3')) {
+    foreach ($want in @((Join-Path '~' '.agent-buzzer'), '~/bird.wav', '~/gone.wav', '~/bird.mp3', $sibling)) {
         Assert-Contains $want $out 'doctor output'
     }
 }
