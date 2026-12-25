@@ -445,6 +445,42 @@ Invoke-TestCase 'unset TERM_PROGRAM plays' {
     Assert-Played 'done'
 }
 
+# The bash suite puts a fake detector on PATH. Nothing on PATH is involved here,
+# but buzzer.ps1 only compiles its BuzzerWin32 when there is none yet, so one
+# that is there first stands in for the window manager. It says that this very
+# process owns the window in front.
+function Invoke-HookWithWindow {
+    param([string]$GetForegroundWindow)
+    Remove-Item Env:\BUZZER_FAKE_FRONTMOST
+    $wrapper = Join-Path $script:state 'window.ps1'
+    Set-Content -LiteralPath $wrapper -Value @"
+Add-Type -TypeDefinition 'public static class BuzzerWin32 {
+    public static System.IntPtr GetForegroundWindow() { $GetForegroundWindow }
+    public static uint GetWindowThreadProcessId(System.IntPtr window, out uint owner) { owner = $PID; return 1; }
+}'
+& '$buzzer' hook done
+"@
+    return ('' | & $psExe -NoProfile -File $wrapper 2>&1 | Out-String)
+}
+
+Invoke-TestCase 'the focus check finds the app in front' {
+    Add-Config 'terminal_app' (Get-Process -Id $PID).ProcessName
+    Invoke-HookWithWindow 'return (System.IntPtr)1;' | Out-Null
+    Assert-Silent
+    Assert-Reason 'frontmost'
+}
+
+Invoke-TestCase 'a hanging focus detector does not block' {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $out = Invoke-HookWithWindow 'System.Threading.Thread.Sleep(30000); return (System.IntPtr)1;'
+    # The whole process counts and not just the decision: the agent waits for it.
+    $took = $clock.Elapsed.TotalSeconds
+    if ($took -lt 2 -or $took -ge 15) { Add-Failure "the hook took ${took}s; it should give up after two seconds" }
+    Assert-Equal 0 $LASTEXITCODE 'hook exit code'
+    Assert-Equal '' $out.Trim() 'hook output'
+    Assert-Played 'done'
+}
+
 Invoke-TestCase 'terminal_app override wins' {
     $env:TERM_PROGRAM = ''
     $env:BUZZER_FAKE_FRONTMOST = 'WindowsTerminal'
