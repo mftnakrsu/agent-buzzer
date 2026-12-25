@@ -186,8 +186,7 @@ seconds refuses rather than guessing, and names the lock so you can remove it if
 something died holding it. Editing the file in your own editor ignores all of
 this — the lock only coordinates buzzer with itself.
 
-`buzzer.ps1` does not have the lock yet, so concurrent writes on Windows can
-still lose one another.
+`buzzer.ps1` takes the same lock.
 
 ```ini
 enabled=true
