@@ -147,7 +147,7 @@ cli() {
 
 # for_real <args...> — like cli, but without dry-run. A stand-in for every
 # player goes first on PATH, so it never makes a sound. It notes how it was
-# called.
+# called and plays for as long as $STATE/keep-playing exists.
 for_real() {
   local player
   mkdir -p "$STATE/fakebin"
@@ -160,6 +160,12 @@ kill -HUP $$
 kill -TERM $$
 printf '%s %s\n' "${0##*/}" "$*" >>"$BUZZER_HOME/player-ran"
 echo "noise from the player"
+n=0
+while [ -e "$BUZZER_HOME/keep-playing" ]; do
+  sleep 1
+  n=$((n + 1))
+  [ "$n" -lt 30 ] || rm -f "$BUZZER_HOME/keep-playing"
+done
 EOF
   done
   chmod +x "$STATE/fakebin"/*
@@ -684,34 +690,19 @@ test_crashing_hook_still_exits_zero() {
 # ---------------------------------------------------------------------------
 
 test_hook_returns_immediately_while_sound_plays() {
-  # Put a player on PATH that takes 5 seconds, then insist the hook is back in
-  # under 3. If this ever fails, Claude is being made to wait on audio.
-  local bin start elapsed player
-  bin="$STATE/fakebin"
-  mkdir -p "$bin"
-  for player in afplay pw-play paplay powershell; do
-    cat >"$bin/$player" <<EOF
-#!/bin/sh
-printf 'ran\n' >>"$STATE/player-ran"
-sleep 5
-EOF
-    chmod +x "$bin/$player"
-  done
-
+  # The player does not stop until the hook is back, so a hook that waits for
+  # it is stuck until the player gives up after 30s and deletes keep-playing.
+  # If this ever fails, Claude is being made to wait on audio. No stopwatch:
+  # under Git Bash the hook alone can take three seconds.
+  : >"$STATE/keep-playing"
   mark_ago abc123 120
-  start=$(date +%s)
-  printf '{"session_id":"abc123"}' |
-    env PATH="$bin:$PATH" BUZZER_HOME="$STATE" BUZZER_FAKE_FRONTMOST="-" \
-      "${BUZZER_CMD[@]}" hook 'done'
-  elapsed=$(($(date +%s) - start))
-
-  if [ "$elapsed" -ge 3 ]; then
-    fail_with "the hook blocked for ${elapsed}s; playback must be fire-and-forget"
-  fi
+  printf '{"session_id":"abc123"}' | for_real hook 'done'
+  [ -e "$STATE/keep-playing" ] ||
+    fail_with "the hook waited for the player; playback must be fire-and-forget"
 
   # And the sound really was started, rather than skipped.
   local waited=0
-  while [ ! -f "$STATE/player-ran" ] && [ "$waited" -lt 20 ]; do
+  while [ ! -f "$STATE/player-ran" ] && [ "$waited" -lt 100 ]; do
     sleep 0.1
     waited=$((waited + 1))
   done
