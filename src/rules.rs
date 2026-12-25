@@ -115,9 +115,8 @@ impl Decision {
 /// Is `now` inside the window `[from, to)`? The window may wrap midnight, which
 /// is the normal case for quiet hours (23:00 -> 08:00).
 ///
-/// `from == to` is the case #6 is about. It currently means "never quiet" here,
-/// matching both shell implementations; that issue is a product decision and
-/// this port deliberately does not change behaviour while porting.
+/// `from == to` is an empty window, so it is never quiet. The command line
+/// refuses to set one (#6), but a config file can still hold it.
 pub fn in_quiet_window(now: Minutes, from: Minutes, to: Minutes) -> bool {
     if from <= to {
         now >= from && now < to
@@ -332,6 +331,20 @@ mod tests {
                 !inside,
                 "at {clock}, expected inside={inside}"
             );
+        }
+    }
+
+    #[test]
+    fn a_window_with_equal_ends_is_never_quiet() {
+        // Reading it as "always quiet" would silence somebody without a word.
+        let at = Minutes::parse("23:00").unwrap();
+        for clock in ["22:59", "23:00", "23:01", "12:00"] {
+            let ctx = Context {
+                quiet_window: Some((at, at)),
+                now: Minutes::parse(clock).unwrap(),
+                ..playing()
+            };
+            assert!(decide(Event::Done, &ctx).plays(), "at {clock}");
         }
     }
 

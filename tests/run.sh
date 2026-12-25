@@ -405,6 +405,18 @@ test_malformed_quiet_hours_plays() {
   assert_played 'done'
 }
 
+test_equal_quiet_hours_in_the_config_are_never_quiet() {
+  # The CLI refuses this window, but a config file can still hold one. Reading
+  # it as "always quiet" would silence somebody without a word.
+  set_cfg quiet_hours true
+  set_cfg quiet_end 23:00
+  for NOW in 23:00 12:00; do
+    rm -f "$STATE/played"
+    hook 'done' ""
+    assert_played 'done'
+  done
+}
+
 # ---------------------------------------------------------------------------
 # Rule 4: your terminal is already frontmost
 # ---------------------------------------------------------------------------
@@ -943,6 +955,39 @@ test_quiet_hours_cli_rejects_nonsense() {
   [ "$status" -eq 0 ] && fail_with "expected a non-zero exit for an invalid time"
 }
 
+# assert_empty_window_refused <args...> — the command must exit the way it does
+# for any other invalid value, name a way out, and leave the config alone.
+assert_empty_window_refused() {
+  local out status before
+  before=$(cat "$STATE/config")
+  out=$(cli "$@" 2>&1)
+  status=$?
+  assert_eq "1" "$status" "exit status of '$*'"
+  assert_contains "buzzer quiet-hours <from> <to>" "$out" "message of '$*'"
+  [ "$before" = "$(cat "$STATE/config")" ] ||
+    fail_with "'$*' changed the config: $(grep '^quiet_' "$STATE/config" | tr '\n' ' ')"
+}
+
+test_cli_refuses_an_empty_quiet_window() {
+  # setup() writes 23:00 to 08:00. Setting one end at a time gets to an empty
+  # window too, and 8:00 is the same time as 08:00.
+  assert_empty_window_refused quiet-hours 23:00 23:00
+  assert_empty_window_refused quiet-hours 8:00 08:00
+  assert_empty_window_refused config quiet_start 8:00
+  assert_empty_window_refused config quiet_end 23:00
+}
+
+test_cli_refuses_to_switch_on_an_empty_quiet_window() {
+  set_cfg quiet_end 23:00
+  assert_empty_window_refused quiet-hours on
+  assert_empty_window_refused config quiet_hours Yes
+  # Off, and a different end, are the ways out. Neither may be refused.
+  cli config quiet_hours off >/dev/null 2>&1 || fail_with "could not switch quiet hours off"
+  cli config quiet_end 08:00 >/dev/null 2>&1 || fail_with "could not repair the window"
+  cli quiet-hours on >/dev/null 2>&1 || fail_with "could not switch the repaired window on"
+  assert_eq "true" "$(cli config quiet_hours)" "quiet_hours"
+}
+
 test_cli_does_not_touch_settings_json() {
   # The one file this project must never write.
   local fake_home settings before
@@ -997,6 +1042,19 @@ test_doctor_passes_on_a_healthy_setup() {
   out=$(cli doctor 2>&1)
   status=$?
   assert_contains "no problems" "$out" "doctor output"
+  assert_eq "0" "$status" "doctor exit status"
+}
+
+test_doctor_names_an_empty_quiet_window() {
+  local out status
+  case "$(cli doctor 2>&1)" in
+    *EMPTY*) fail_with "doctor calls 23:00-08:00 an empty window" ;;
+  esac
+  set_cfg quiet_end 23:00
+  out=$(cli doctor 2>&1)
+  status=$?
+  assert_contains "23:00-23:00 is EMPTY" "$out" "doctor output"
+  # Sounds still play, so this is a warning and not a broken setup.
   assert_eq "0" "$status" "doctor exit status"
 }
 
@@ -1229,6 +1287,7 @@ run_test "quiet hours start boundary is quiet" test_quiet_hours_start_boundary_i
 run_test "quiet hours end boundary is awake" test_quiet_hours_end_boundary_is_awake
 run_test "quiet hours within one day" test_quiet_hours_same_day_window
 run_test "malformed quiet hours plays" test_malformed_quiet_hours_plays
+run_test "equal quiet hours in the config are never quiet" test_equal_quiet_hours_in_the_config_are_never_quiet
 
 run_test "unknown focus plays" test_unknown_focus_plays
 run_test "your terminal frontmost is silent" test_terminal_frontmost_is_silent
@@ -1287,6 +1346,8 @@ run_test "set accepts a bundled sound by name" test_set_accepts_a_bundled_sound_
 run_test "off then on round-trips" test_off_then_on_round_trips
 run_test "quiet-hours sets the window" test_quiet_hours_cli_sets_the_window
 run_test "quiet-hours rejects nonsense" test_quiet_hours_cli_rejects_nonsense
+run_test "an empty quiet window is refused" test_cli_refuses_an_empty_quiet_window
+run_test "an empty quiet window cannot be switched on" test_cli_refuses_to_switch_on_an_empty_quiet_window
 run_test "nothing ever writes settings.json" test_cli_does_not_touch_settings_json
 run_test "the hooks snippet looks pasteable" test_hooks_snippet_is_valid_json_ish
 run_test "the hooks snippet covers every event" test_hooks_snippet_covers_every_event
@@ -1294,6 +1355,7 @@ run_test "the hooks snippet marks hooks async" test_hooks_snippet_marks_every_ho
 run_test "an unknown command exits non-zero" test_unknown_command_exits_nonzero
 run_test "doctor flags a missing sound" test_doctor_flags_a_missing_sound
 run_test "doctor passes on a healthy setup" test_doctor_passes_on_a_healthy_setup
+run_test "doctor names an empty quiet window" test_doctor_names_an_empty_quiet_window
 run_test "list shows every event" test_list_shows_every_event
 
 printf '\n'
