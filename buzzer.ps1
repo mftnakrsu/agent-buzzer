@@ -85,7 +85,8 @@ function Get-TildePath {
     param([string]$Path)
     if (-not $Path -or -not $HOME) { return $Path }
     if ($Path -eq $HOME) { return '~' }
-    if ($Path.StartsWith($HOME, [StringComparison]::OrdinalIgnoreCase)) {
+    # /home/alice is not inside /home/ali, so a separator has to follow.
+    if ($Path.StartsWith($HOME, [StringComparison]::OrdinalIgnoreCase) -and $Path[$HOME.Length] -in '/', '\') {
         return '~' + $Path.Substring($HOME.Length)
     }
     return $Path
